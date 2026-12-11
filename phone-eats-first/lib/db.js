@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const DATA_DIR = path.join(__dirname, '..', 'data');
+const DATA_DIR = process.env.PEF_DATA_DIR || path.join(__dirname, '..', 'data');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 
 const PALETTE = ['#FF6B1A', '#E85D04', '#F48C06', '#DC2F02', '#FFA62B', '#C1440E', '#FF8C42', '#B5520B'];
