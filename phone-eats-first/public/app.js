@@ -12,14 +12,22 @@ const avatar = (u, cls = '') => `<span class="avatar ${cls}" style="--c:${esc(u.
 const miles = (m) => { const mi = m / 1609.34; return mi < 0.1 ? 'Around the corner' : `${mi < 10 ? mi.toFixed(1) : Math.round(mi)} mi`; };
 
 // ---------- API ----------
+// Every write is sent as JSON; the server rejects anything else (part of its CSRF protection).
 async function api(path, { method = 'GET', body } = {}) {
   const res = await fetch(`/api/${path}`, {
     method,
-    headers: body ? { 'Content-Type': 'application/json' } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
+    credentials: 'same-origin',
+    headers: method === 'GET' ? undefined : { 'Content-Type': 'application/json' },
+    body: method === 'GET' ? undefined : JSON.stringify(body || {}),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  if (res.status === 401 && !path.startsWith('auth/')) {
+    // The session ended (expired, signed out elsewhere, or account deleted).
+    signedOut();
+    toast('Sign in to keep going');
+    go('welcome');
+  }
+  if (!res.ok) throw Object.assign(new Error(data.error || `Request failed (${res.status})`), { status: res.status });
   return data;
 }
 
@@ -27,8 +35,8 @@ async function api(path, { method = 'GET', body } = {}) {
 const state = {
   meta: null,
   users: [],
-  get meId() { return localStorage.getItem('pef.me'); },
-  set meId(v) { v ? localStorage.setItem('pef.me', v) : localStorage.removeItem('pef.me'); },
+  account: null, // { id, email } while signed in
+  meId: null, // the signed-in account's taste profile id
   get me() { return this.users.find((u) => u.id === this.meId) || null; },
   get location() { try { return JSON.parse(localStorage.getItem('pef.loc')); } catch { return null; } },
   set location(v) { localStorage.setItem('pef.loc', JSON.stringify(v)); },
@@ -39,11 +47,24 @@ const state = {
 };
 
 async function refreshUsers() {
+  if (!state.account) return;
   state.users = await api('users');
-  if (state.meId && !state.me) state.meId = null;
   const me = state.me;
   const a = $('#me-avatar');
   if (me) { a.textContent = me.name.charAt(0).toUpperCase(); a.style.setProperty('--c', me.color); }
+}
+
+async function signedIn({ account, user }) {
+  state.account = account;
+  state.meId = user.id;
+  await refreshUsers();
+}
+
+function signedOut() {
+  state.account = null;
+  state.meId = null;
+  state.users = [];
+  state.seated.clear();
 }
 
 function toast(msg) {
@@ -81,6 +102,7 @@ async function render() {
   const name = (location.hash.replace(/^#\/?/, '').split('?')[0] || 'discover');
   let view = routes[name] ? name : 'discover';
   if (!state.me && view !== 'welcome') view = 'welcome';
+  if (state.me && view === 'welcome') view = 'discover';
   if (state.me && !state.me.source && !['start', 'quiz', 'beli', 'welcome'].includes(view)) view = 'start';
 
   state.map?.destroy();
@@ -100,23 +122,31 @@ addEventListener('hashchange', render);
 
 // ---------- Welcome ----------
 function welcome() {
-  const others = state.users;
   app.innerHTML = `
     <section class="welcome">
       <div class="stack" style="--gap:1.5rem">
         <h1><span class="line"><span>Let the phone</span></span><span class="line"><span>eat first.</span></span><span class="line"><span>Then you do.</span></span></h1>
         <p class="lede">Find spots near you that fit your taste, from hole-in-the-wall to fine dining, then rank them for your whole table.</p>
-        ${others.length ? `
-          <div class="stack" style="--gap:.6rem">
-            <h3>Who's eating?</h3>
-            <div class="profiles">${others.map((u) => `<button class="profile-pick" data-id="${esc(u.id)}">${avatar(u)}${esc(u.name)}</button>`).join('')}</div>
-          </div>` : ''}
-        <form class="stack" id="new-profile" style="--gap:.6rem">
-          <h3>${others.length ? 'Or start a new profile' : 'Start your profile'}</h3>
-          <div class="inline-form">
-            <input class="input" name="name" placeholder="Your first name" aria-label="Your first name" autocomplete="given-name" maxlength="40" required />
-            <button class="btn btn-primary" type="submit">Start</button>
+        <form class="auth-card stack" id="auth-form" novalidate style="--gap:.85rem">
+          <div class="seg auth-tabs" role="tablist" aria-label="Account">
+            <button type="button" role="tab" data-mode="signup" aria-pressed="true" aria-selected="true">Create account</button>
+            <button type="button" role="tab" data-mode="login" aria-pressed="false" aria-selected="false">Sign in</button>
           </div>
+          <div class="field" data-only="signup">
+            <label for="auth-name">First name</label>
+            <input class="input" id="auth-name" name="name" autocomplete="given-name" maxlength="40" />
+          </div>
+          <div class="field">
+            <label for="auth-email">Email</label>
+            <input class="input" id="auth-email" name="email" type="email" autocomplete="email" inputmode="email" autocapitalize="off" spellcheck="false" />
+          </div>
+          <div class="field">
+            <label for="auth-password">Password</label>
+            <input class="input" id="auth-password" name="password" type="password" autocomplete="new-password" />
+            <small class="muted" data-only="signup">At least 8 characters.</small>
+          </div>
+          <p class="form-error" id="auth-error" role="alert" hidden></p>
+          <button class="btn btn-primary btn-lg" type="submit" id="auth-submit">Create account</button>
         </form>
       </div>
       <div class="hero-plate" id="hero" aria-hidden="true">
@@ -144,18 +174,42 @@ function welcome() {
   };
   reduceMotion ? hero.classList.add('bitten') : setTimeout(bite, 1560);
 
-  $$('.profile-pick').forEach((b) => b.addEventListener('click', () => {
-    state.meId = b.dataset.id;
-    refreshUsers().then(() => go('discover'));
-  }));
-  $('#new-profile').addEventListener('submit', async (e) => {
+  const form = $('#auth-form');
+  const err = $('#auth-error');
+  const submit = $('#auth-submit');
+  let mode = 'signup';
+  const setMode = (m) => {
+    mode = m;
+    $$('[data-mode]', form).forEach((b) => {
+      b.setAttribute('aria-pressed', b.dataset.mode === m);
+      b.setAttribute('aria-selected', b.dataset.mode === m);
+    });
+    $$('[data-only="signup"]', form).forEach((el) => (el.hidden = m !== 'signup'));
+    $('#auth-password').autocomplete = m === 'signup' ? 'new-password' : 'current-password';
+    submit.textContent = m === 'signup' ? 'Create account' : 'Sign in';
+    err.hidden = true;
+  };
+  $$('[data-mode]', form).forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
+
+  form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const name = new FormData(e.target).get('name').trim();
-    if (!name) return;
-    const user = await api('users', { method: 'POST', body: { name } });
-    state.meId = user.id;
-    await refreshUsers();
-    go('start');
+    const fd = new FormData(form);
+    const body = { email: String(fd.get('email') || '').trim(), password: String(fd.get('password') || '') };
+    if (mode === 'signup') body.name = String(fd.get('name') || '').trim();
+    err.hidden = true;
+    submit.disabled = true;
+    try {
+      const data = await api(`auth/${mode}`, { method: 'POST', body });
+      await signedIn(data);
+      go(mode === 'signup' || !state.me?.source ? 'start' : 'discover');
+    } catch (ex) {
+      err.textContent = ex.message;
+      err.hidden = false;
+      if (ex.status === 409) setTimeout(() => { setMode('login'); err.textContent = ex.message; err.hidden = false; }, 0);
+      if (!reduceMotion) form.animate([{ transform: 'translateX(0)' }, { transform: 'translateX(-6px)' }, { transform: 'translateX(6px)' }, { transform: 'translateX(0)' }], { duration: 260 });
+    } finally {
+      submit.disabled = false;
+    }
   });
 }
 
@@ -613,7 +667,7 @@ async function discover() {
   box.innerHTML = '<div class="skeleton"></div>'.repeat(5);
   const { lat, lng } = state.location;
   try {
-    const r = await api(`discover?userId=${me.id}&lat=${lat}&lng=${lng}&radius=${state.radius}&price=${state.prices.join(',')}`);
+    const r = await api(`discover?lat=${lat}&lng=${lng}&radius=${state.radius}&price=${state.prices.join(',')}`);
     if (!r.results.length) {
       box.innerHTML = `<div class="empty"><div class="big-emoji">🍽️</div><h3>Nothing matches yet</h3><p class="muted">Widen the radius or clear the price filter.</p></div>`;
       return;
@@ -663,7 +717,7 @@ async function table() {
               <span class="seat-tick" aria-hidden="true">✓</span>
             </button></li>`).join('')}
           </ul>
-          <p class="small muted" style="margin-top:1rem">Friends need a profile first. They can make one from the start screen on this server.</p>
+          <p class="small muted" style="margin-top:1rem">Friends show up here once they create an account on this server.</p>
         </div>
         <div>
           <div class="table-stage">
@@ -872,23 +926,58 @@ async function me() {
       <div class="row" style="margin-top:2rem">
         <button class="btn btn-primary" id="retake">Retake the quiz</button>
         <button class="btn btn-ghost" id="reimport">${user.beli?.length ? 'Replace Beli list' : 'Import Beli list'}</button>
-        <button class="btn btn-quiet" id="switch">Switch profile</button>
-        <button class="btn btn-quiet" id="delete">Delete profile</button>
+        <button class="btn btn-quiet" id="signout">Sign out</button>
+      </div>
+      <div class="panel account-panel">
+        <h3>Account</h3>
+        <p class="muted">Signed in as ${esc(state.account.email)}</p>
+        <button class="btn btn-quiet danger" id="delete" aria-expanded="false" aria-controls="delete-form">Delete account</button>
+        <form class="stack delete-form" id="delete-form" hidden novalidate style="--gap:.6rem">
+          <p>This permanently deletes your account, your taste profile and your Beli list. You'll be removed from everyone's tables. This can't be undone.</p>
+          <div class="field">
+            <label for="delete-password">Enter your password to confirm</label>
+            <input class="input" id="delete-password" type="password" autocomplete="current-password" />
+          </div>
+          <p class="form-error" id="delete-error" role="alert" hidden></p>
+          <div class="row">
+            <button class="btn btn-danger" type="submit">Delete my account</button>
+            <button class="btn btn-quiet" type="button" id="delete-cancel">Cancel</button>
+          </div>
+        </form>
       </div>
     </section>`;
   animateFills();
   $('#retake').addEventListener('click', () => go('quiz'));
   $('#reimport').addEventListener('click', () => go('beli'));
-  $('#switch').addEventListener('click', () => { state.meId = null; go('welcome'); });
-  $('#delete').addEventListener('click', async () => {
-    const btn = $('#delete');
-    if (btn.dataset.confirm !== '1') { btn.dataset.confirm = '1'; btn.textContent = `Tap again to delete ${user.name}`; return; }
-    await api(`users/${user.id}`, { method: 'DELETE' });
-    state.seated.delete(user.id);
-    state.meId = null;
-    await refreshUsers();
-    toast('Profile deleted');
+  $('#signout').addEventListener('click', async () => {
+    await api('auth/logout', { method: 'POST' }).catch(() => {});
+    signedOut();
+    toast('Signed out');
     go('welcome');
+  });
+
+  const delForm = $('#delete-form');
+  const toggleDelete = (open) => {
+    delForm.hidden = !open;
+    $('#delete').hidden = open;
+    $('#delete').setAttribute('aria-expanded', open);
+    if (open) $('#delete-password').focus();
+  };
+  $('#delete').addEventListener('click', () => toggleDelete(true));
+  $('#delete-cancel').addEventListener('click', () => toggleDelete(false));
+  delForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const err = $('#delete-error');
+    err.hidden = true;
+    try {
+      await api('auth/account', { method: 'DELETE', body: { password: $('#delete-password').value } });
+      signedOut();
+      toast('Account deleted');
+      go('welcome');
+    } catch (ex) {
+      err.textContent = ex.message;
+      err.hidden = false;
+    }
   });
 }
 
@@ -896,7 +985,12 @@ async function me() {
 (async function boot() {
   try {
     state.meta = await api('meta');
-    await refreshUsers();
+    localStorage.removeItem('pef.me'); // old "who's eating" picker, replaced by accounts
+    try {
+      await signedIn(await api('auth/me'));
+    } catch (err) {
+      if (err.status !== 401) throw err; // 401 just means nobody is signed in yet
+    }
   } catch (err) {
     app.innerHTML = `<div class="empty"><h3>Can't reach the Phone Eats First server</h3><p class="muted">${esc(err.message)}. Start it with <code>node server.js</code>.</p></div>`;
     return;

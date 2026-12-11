@@ -81,15 +81,39 @@ function load() {
       beli: [],
       ...u,
     }));
-    save({ users });
+    save({ users, accounts: [], sessions: [] });
   }
-  return JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+  const db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+  // Older data files (before accounts) only have users.
+  db.users = db.users || [];
+  db.accounts = db.accounts || [];
+  db.sessions = db.sessions || [];
+  return db;
 }
 
 function save(db) {
   const tmp = DB_FILE + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(db, null, 2));
   fs.renameSync(tmp, DB_FILE);
+}
+
+function newProfile(db, fields) {
+  return {
+    id: newId(),
+    color: PALETTE[db.users.length % PALETTE.length],
+    createdAt: new Date().toISOString(),
+    source: null,
+    cuisines: {},
+    dislikes: [],
+    priceRange: [1, 3],
+    spice: 3,
+    adventure: 0.5,
+    dietary: [],
+    vibes: [],
+    maxDistance: 2,
+    beli: [],
+    ...fields,
+  };
 }
 
 const store = {
@@ -101,22 +125,7 @@ const store = {
   },
   createUser(fields) {
     const db = load();
-    const user = {
-      id: newId(),
-      color: PALETTE[db.users.length % PALETTE.length],
-      createdAt: new Date().toISOString(),
-      source: null,
-      cuisines: {},
-      dislikes: [],
-      priceRange: [1, 3],
-      spice: 3,
-      adventure: 0.5,
-      dietary: [],
-      vibes: [],
-      maxDistance: 2,
-      beli: [],
-      ...fields,
-    };
+    const user = newProfile(db, fields);
     db.users.push(user);
     save(db);
     return user;
@@ -135,6 +144,71 @@ const store = {
     db.users = db.users.filter((u) => u.id !== id);
     save(db);
     return db.users.length < before;
+  },
+
+  // ---------- Accounts ----------
+  // An account is the login (email + password hash). It owns exactly one taste profile
+  // (a "user" above), linked by account.profileId.
+  findAccountByEmail(email) {
+    return load().accounts.find((a) => a.email === email) || null;
+  },
+  getAccount(id) {
+    return load().accounts.find((a) => a.id === id) || null;
+  },
+  /** Creates the account and its taste profile together. Returns null if the email is taken. */
+  createAccount({ email, passwordHash, name }) {
+    const db = load();
+    if (db.accounts.some((a) => a.email === email)) return null;
+    const profile = newProfile(db, { name });
+    const account = { id: newId(), email, passwordHash, profileId: profile.id, createdAt: new Date().toISOString() };
+    profile.accountId = account.id;
+    db.users.push(profile);
+    db.accounts.push(account);
+    save(db);
+    return { account, profile };
+  },
+  touchLogin(accountId) {
+    const db = load();
+    const account = db.accounts.find((a) => a.id === accountId);
+    if (account) {
+      account.lastLoginAt = new Date().toISOString();
+      save(db);
+    }
+  },
+  /** Deletes the account, its taste profile and all of its sessions. */
+  deleteAccount(accountId) {
+    const db = load();
+    const account = db.accounts.find((a) => a.id === accountId);
+    if (!account) return false;
+    db.accounts = db.accounts.filter((a) => a.id !== accountId);
+    db.users = db.users.filter((u) => u.id !== account.profileId);
+    db.sessions = db.sessions.filter((s) => s.accountId !== accountId);
+    save(db);
+    return true;
+  },
+
+  // ---------- Sessions ----------
+  createSession({ tokenHash, accountId, expiresAt }) {
+    const db = load();
+    const now = Date.now();
+    db.sessions = db.sessions.filter((s) => Date.parse(s.expiresAt) > now); // prune while we're here
+    db.sessions.push({ tokenHash, accountId, expiresAt, createdAt: new Date().toISOString() });
+    save(db);
+  },
+  /** Returns { account, profile } for a live session, or null. */
+  getSession(tokenHash) {
+    const db = load();
+    const session = db.sessions.find((s) => s.tokenHash === tokenHash);
+    if (!session || Date.parse(session.expiresAt) <= Date.now()) return null;
+    const account = db.accounts.find((a) => a.id === session.accountId);
+    if (!account) return null;
+    const profile = db.users.find((u) => u.id === account.profileId) || null;
+    return { account, profile };
+  },
+  deleteSession(tokenHash) {
+    const db = load();
+    db.sessions = db.sessions.filter((s) => s.tokenHash !== tokenHash);
+    save(db);
   },
 };
 

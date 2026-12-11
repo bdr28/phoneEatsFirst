@@ -20,7 +20,9 @@ Then open http://localhost:3000.
 | `GOOGLE_MAPS_API_KEY=your_key npm start` | Shows the spots on Google Maps |
 | `npm run demo` | Offline demo neighborhood, no network needed |
 | `PORT=4000 npm start` | Different port |
-| `npm run reset` | Wipe profiles. The four demo friends come back on the next start |
+| `npm run reset` | Wipe all accounts and profiles. The four demo friends come back on the next start |
+| `COOKIE_SECURE=1` | Always mark the session cookie `Secure`. By default it's set automatically on HTTPS, or behind a proxy that sends `X-Forwarded-Proto: https` |
+| `TRUST_PROXY=1` | Use `X-Forwarded-For` for rate limiting. Only set this behind a proxy you control |
 
 If live data can't be reached, the app falls back to the demo neighborhood and tells you so.
 
@@ -39,7 +41,14 @@ Without a Maps key, or if Google rejects or can't load it, the app shows a built
 
 ## How it works
 
-**Profiles.** Each person on this server has a profile. Four demo friends (Maya, Dev, Luca, Rosa) are seeded so you can try Set the Table right away.
+**Accounts.** People sign up with a first name, email and password. Each account owns one taste profile. You can seat anyone with a profile at your table, but you can only edit your own. Four demo friends (Maya, Dev, Luca, Rosa) are seeded without accounts so you can try Set the Table right away. Profiles made before accounts existed stay seatable the same way.
+
+- Passwords are hashed with scrypt and a per-account salt. Sign-in uses the same response and timing for unknown emails as for wrong passwords.
+- Sessions use a random token in an `HttpOnly`, `SameSite=Lax` cookie, valid for 30 days. Only the token's SHA-256 hash is stored.
+- Every write must be sent as JSON from the same origin, which blocks cross-site form attacks.
+- Sign-in, sign-up and account deletion are rate-limited per network: 10 attempts per 15 minutes, kept in memory.
+- **My taste → Delete account** removes the account, its profile, its Beli list and its sessions after you confirm your password. The App Store requires in-app deletion.
+- There is no password reset yet, because that needs an email provider.
 
 **Learning your taste**
 - *Beli import*: Beli has no public API, so you paste your list or drop in a CSV, JSON or text file. Plain text works one place per line, in formats like `Lucali — Pizza · Carroll Gardens · $$ · 9.4`. CSVs just need a `name` column. `score`, `cuisine`, `price` and `city` are picked up if present. Ratings become cuisine affinities, low scores become skips, and your highly rated spots get a boost (or a penalty if you rated them low) when they show up nearby.
@@ -65,7 +74,8 @@ lib/taste.js       Cuisine vocabulary and price parsing
 lib/beli.js        Beli list parser and taste inference
 lib/places.js      Google Places / OpenStreetMap / demo data
 lib/scoring.js     Personal score and group table index
-lib/db.js          JSON file store (data/db.json)
+lib/auth.js        Password hashing, sessions, cookies, rate limiting
+lib/db.js          JSON file store (data/db.json): profiles, accounts, sessions
 public/            Frontend: index.html, styles.css, app.js
 public/maps.js     Google Maps view, with a built-in fallback map
 ```
@@ -74,11 +84,16 @@ public/maps.js     Google Maps view, with a built-in fallback map
 
 | Method | Path | Body or query |
 | --- | --- | --- |
-| GET | `/api/meta` | |
-| GET / POST | `/api/users` | `{ name, ...profile }` |
-| GET / PUT / DELETE | `/api/users/:id` | |
-| POST | `/api/users/:id/beli` | `{ text, preview? }` |
-| GET | `/api/discover` | `userId, lat, lng, radius (mi), price=1,2` |
+| GET | `/api/meta` | Public |
+| POST | `/api/auth/signup` | `{ name, email, password }`, sets the session cookie |
+| POST | `/api/auth/login` | `{ email, password }`, sets the session cookie |
+| POST | `/api/auth/logout` | |
+| GET | `/api/auth/me` | 401 when signed out |
+| DELETE | `/api/auth/account` | `{ password }` |
+| GET | `/api/users` | Profiles you can seat |
+| GET / PUT | `/api/users/:id` | PUT only works on your own profile |
+| POST | `/api/users/:id/beli` | `{ text, preview? }`, your own profile only |
+| GET | `/api/discover` | `lat, lng, radius (mi), price=1,2`, scored for the signed-in user |
 | POST | `/api/table` | `{ userIds, lat, lng, radius, price }` |
 | GET | `/api/geocode` | `q` |
 
@@ -86,4 +101,5 @@ public/maps.js     Google Maps view, with a built-in fallback map
 
 - Browsers allow geolocation on `localhost`. To use it from a phone on your network, you'll need HTTPS (for example, a tunnel like ngrok), or search for your location instead.
 - OpenStreetMap rarely lists prices, so price tiers there are estimated from the type of place and cuisine. Google Places gives real ones.
-- Profiles are stored locally in `data/db.json`. There are no accounts or passwords, so this is a localhost prototype.
+- Everything is stored in `data/db.json`, which is fine for a prototype on one server. Move to SQLite or Postgres before real launch.
+- All `/api` routes except `/api/meta` and `/api/auth/*` need a signed-in user.

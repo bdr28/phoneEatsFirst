@@ -24,6 +24,7 @@ const { URL } = require('url');
 })();
 
 const store = require('./lib/db');
+const auth = require('./lib/auth');
 const { parseBeli, inferProfile } = require('./lib/beli');
 const { findNearby, geocode } = require('./lib/places');
 const { rankForUser, rankForTable, METERS_PER_MILE } = require('./lib/scoring');
@@ -73,8 +74,49 @@ function readBody(req, limit = 3 * 1024 * 1024) {
 }
 
 function publicUser(u) {
-  const { beli, ...rest } = u;
+  const { beli, accountId, ...rest } = u;
   return { ...rest, beliCount: (beli || []).length };
+}
+
+// ---------- Sessions & request checks ----------
+function readSession(req) {
+  const token = auth.parseCookies(req.headers.cookie)[auth.SESSION_COOKIE];
+  if (!token) return null;
+  const tokenHash = auth.hashToken(token);
+  const found = store.getSession(tokenHash);
+  return found && found.profile ? { ...found, tokenHash } : null;
+}
+
+function startSession(req, res, accountId) {
+  const token = auth.newToken();
+  const maxAge = auth.SESSION_DAYS * 24 * 60 * 60;
+  store.createSession({ tokenHash: auth.hashToken(token), accountId, expiresAt: new Date(Date.now() + maxAge * 1000).toISOString() });
+  res.setHeader('Set-Cookie', auth.sessionCookie(req, token, maxAge));
+}
+
+function endSession(req, res, session) {
+  if (session) store.deleteSession(session.tokenHash);
+  res.setHeader('Set-Cookie', auth.sessionCookie(req, '', 0));
+}
+
+function accountJson(session) {
+  return { account: { id: session.account.id, email: session.account.email }, user: publicUser(session.profile) };
+}
+
+// Blocks cross-site writes: browsers can't send a cross-site JSON request without a CORS
+// preflight (which this server never approves), and the Origin, when sent, must be ours.
+function checkWriteRequest(req) {
+  if (req.method === 'GET' || req.method === 'HEAD') return null;
+  const origin = req.headers.origin;
+  if (origin) {
+    let host = null;
+    try {
+      host = new URL(origin).host;
+    } catch {}
+    if (host !== req.headers.host) return 'Cross-site requests are not allowed.';
+  }
+  if (!String(req.headers['content-type'] || '').includes('application/json')) return 'Send requests as JSON.';
+  return null;
 }
 
 function readLocation(q) {
@@ -122,23 +164,96 @@ async function handleApi(req, res, url) {
     });
   }
 
+  const writeProblem = checkWriteRequest(req);
+  if (writeProblem) return send(res, 403, { error: writeProblem });
+
+  // ---------- Auth (no session needed) ----------
+  if (resource === 'auth') {
+    const session = readSession(req);
+
+    if (id === 'me' && req.method === 'GET') {
+      return session ? send(res, 200, accountJson(session)) : send(res, 401, { error: 'Not signed in.' });
+    }
+
+    if (id === 'signup' && req.method === 'POST') {
+      const body = await readBody(req);
+      const limitKey = `signup:${auth.clientIp(req)}`;
+      if (auth.tooManyAttempts(limitKey)) return send(res, 429, { error: 'Too many sign-ups from this network. Try again in 15 minutes.' });
+      const problem = auth.validateSignup(body);
+      if (problem) return send(res, 400, { error: problem });
+      auth.recordFailure(limitKey); // counts every sign-up attempt, not only failures
+      const created = store.createAccount({
+        email: auth.normalizeEmail(body.email),
+        passwordHash: await auth.hashPassword(body.password),
+        name: String(body.name).trim().slice(0, 40),
+      });
+      if (!created) return send(res, 409, { error: 'An account with that email already exists. Sign in instead.' });
+      startSession(req, res, created.account.id);
+      return send(res, 201, { account: { id: created.account.id, email: created.account.email }, user: publicUser(created.profile) });
+    }
+
+    if (id === 'login' && req.method === 'POST') {
+      const body = await readBody(req);
+      const email = auth.normalizeEmail(body.email);
+      const limitKey = `login:${auth.clientIp(req)}:${email}`;
+      if (auth.tooManyAttempts(limitKey)) return send(res, 429, { error: 'Too many sign-in attempts. Try again in 15 minutes.' });
+      const account = email ? store.findAccountByEmail(email) : null;
+      const password = typeof body.password === 'string' ? body.password : '';
+      const ok = account ? await auth.verifyPassword(password, account.passwordHash) : (await auth.burnTime(password), false);
+      if (!ok) {
+        auth.recordFailure(limitKey);
+        return send(res, 401, { error: "That email and password don't match." });
+      }
+      auth.clearFailures(limitKey);
+      store.touchLogin(account.id);
+      startSession(req, res, account.id);
+      const profile = store.getUser(account.profileId);
+      return send(res, 200, { account: { id: account.id, email: account.email }, user: profile ? publicUser(profile) : null });
+    }
+
+    if (id === 'logout' && req.method === 'POST') {
+      endSession(req, res, session);
+      return send(res, 200, { ok: true });
+    }
+
+    if (id === 'account' && req.method === 'DELETE') {
+      if (!session) return send(res, 401, { error: 'Sign in to continue.' });
+      const body = await readBody(req);
+      const limitKey = `delete:${session.account.id}`;
+      if (auth.tooManyAttempts(limitKey)) return send(res, 429, { error: 'Too many attempts. Try again in 15 minutes.' });
+      if (!(await auth.verifyPassword(String(body.password || ''), session.account.passwordHash))) {
+        auth.recordFailure(limitKey);
+        return send(res, 403, { error: 'That password is incorrect.' });
+      }
+      store.deleteAccount(session.account.id);
+      endSession(req, res, null);
+      return send(res, 200, { ok: true });
+    }
+
+    return send(res, 404, { error: `No API route for ${req.method} ${url.pathname}` });
+  }
+
+  // ---------- Everything below needs a signed-in user ----------
+  const session = readSession(req);
+  if (!session) return send(res, 401, { error: 'Sign in to continue.' });
+  const me = session.profile;
+
   if (resource === 'users') {
     if (!id && req.method === 'GET') return send(res, 200, store.listUsers().map(publicUser));
-    if (!id && req.method === 'POST') {
-      const body = cleanProfile(await readBody(req));
-      if (!body.name) return send(res, 400, { error: 'Add a name to create a profile.' });
-      return send(res, 201, publicUser(store.createUser(body)));
-    }
     if (id && !sub && req.method === 'GET') {
       const u = store.getUser(id);
-      return u ? send(res, 200, { ...publicUser(u), beli: u.beli }) : send(res, 404, { error: 'No profile with that id.' });
+      if (!u) return send(res, 404, { error: 'No profile with that id.' });
+      return send(res, 200, u.id === me.id ? { ...publicUser(u), beli: u.beli } : publicUser(u));
+    }
+    if (id && id !== me.id && (req.method !== 'GET')) {
+      return send(res, 403, { error: 'You can only change your own profile.' });
     }
     if (id && !sub && (req.method === 'PUT' || req.method === 'PATCH')) {
       const u = store.updateUser(id, cleanProfile(await readBody(req)));
       return u ? send(res, 200, publicUser(u)) : send(res, 404, { error: 'No profile with that id.' });
     }
     if (id && !sub && req.method === 'DELETE') {
-      return store.deleteUser(id) ? send(res, 200, { ok: true }) : send(res, 404, { error: 'No profile with that id.' });
+      return send(res, 405, { error: 'Delete your account from My taste instead.' });
     }
     if (id && sub === 'beli' && req.method === 'POST') {
       const user = store.getUser(id);
@@ -174,11 +289,9 @@ async function handleApi(req, res, url) {
   }
 
   if (resource === 'discover' && req.method === 'GET') {
-    const user = store.getUser(q.get('userId'));
-    if (!user) return send(res, 404, { error: 'Pick a profile first.' });
     const loc = readLocation(q);
     const { source, places, note } = await findNearby(loc.lat, loc.lng, loc.radius);
-    const ranked = rankForUser(user, places, { priceFilter: loc.prices }).slice(0, 40);
+    const ranked = rankForUser(me, places, { priceFilter: loc.prices }).slice(0, 40);
     return send(res, 200, { source, note, count: places.length, results: ranked });
   }
 

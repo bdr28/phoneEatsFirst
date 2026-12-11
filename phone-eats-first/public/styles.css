@@ -552,3 +552,17 @@ textarea.input { min-height: 220px; resize: vertical; line-height: 1.45; font-si
 .ci .spot-actions { margin-top: 0.4rem; }
 .spot.row-active, .ranked > li.row-active { background: var(--pith); }
 .ranked > li { border-radius: 14px; transition: background 0.3s; }
+
+/* ---------- Accounts ---------- */
+.auth-card { max-width: 440px; padding: 1.4rem; border-radius: var(--radius-card); background: var(--white); box-shadow: 0 0 0 2px var(--pith), 0 24px 40px -30px rgba(179, 63, 0, 0.6); }
+.auth-tabs { width: 100%; }
+.auth-tabs button { flex: 1; min-height: 40px; }
+.field small { font-size: 0.8rem; }
+.form-error { padding: 0.6rem 0.8rem; border-radius: 12px; background: #fff0eb; color: #a3260a; font-weight: 600; font-size: var(--step--1); }
+.account-panel { margin-top: 2rem; max-width: 560px; }
+.account-panel h3 { margin-bottom: 0.25rem; }
+.account-panel > .muted { margin-bottom: 0.75rem; }
+.btn.danger { color: #a3260a; padding-inline: 0; }
+.btn-danger { background: #c2290a; color: var(--white); }
+.btn-danger:hover { background: #a3220a; }
+.delete-form { margin-top: 0.5rem; }
