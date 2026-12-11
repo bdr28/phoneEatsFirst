@@ -1,0 +1,13 @@
+{
+  "name": "phone-eats-first",
+  "version": "1.0.0",
+  "description": "Find food spots that fit your taste, and rank them for your whole table.",
+  "main": "server.js",
+  "private": true,
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "start": "node server.js",
+    "demo": "PEF_DEMO=1 node server.js",
+    "reset": "node -e \"require('fs').rmSync('data',{recursive:true,force:true});console.log('Data reset. Demo friends will be re-seeded on next start.')\""
+  }
+}
