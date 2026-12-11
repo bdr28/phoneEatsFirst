@@ -4,12 +4,22 @@
   "description": "Find food spots that fit your taste, and rank them for your whole table.",
   "main": "server.js",
   "private": true,
-  "engines": { "node": ">=18" },
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "start": "node server.js",
     "test": "node --test",
     "check": "node scripts/check-syntax.js",
     "demo": "PEF_DEMO=1 node server.js",
-    "reset": "node -e \"require('fs').rmSync('data',{recursive:true,force:true});console.log('Data reset. Demo friends will be re-seeded on next start.')\""
+    "reset": "node -e \"require('fs').rmSync('data',{recursive:true,force:true});console.log('Data reset. Demo friends will be re-seeded on next start.')\"",
+    "ios:sync": "cap sync ios",
+    "ios:open": "cap open ios"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.2.0",
+    "@capacitor/core": "^9.2.0",
+    "@capacitor/geolocation": "^9.0.0",
+    "@capacitor/ios": "^9.2.0"
   }
 }
