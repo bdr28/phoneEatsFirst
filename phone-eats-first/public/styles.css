@@ -566,3 +566,12 @@ textarea.input { min-height: 220px; resize: vertical; line-height: 1.45; font-si
 .btn-danger { background: #c2290a; color: var(--white); }
 .btn-danger:hover { background: #a3220a; }
 .delete-form { margin-top: 0.5rem; }
+
+/* Today's mood */
+.mood { margin: 0 0 1rem; padding: 1rem 1.1rem; background: var(--white); border: 2px solid var(--pith); border-radius: var(--radius-chip); }
+.mood-head { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
+.mood .chips { margin-top: 0.6rem; }
+.mood .chip { padding: 0.4rem 0.75rem; font-size: 0.92rem; }
+.mood-input { width: 100%; margin-top: 0.75rem; padding: 0.6rem 0.85rem; border: 2px solid var(--pith); border-radius: var(--radius-chip); font: inherit; background: var(--white); color: inherit; }
+.mood-input:focus { outline: none; border-color: var(--tangerine); }
+.link-btn { border: 0; background: none; padding: 0; font: inherit; font-weight: 700; color: var(--tangerine); cursor: pointer; }

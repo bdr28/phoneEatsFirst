@@ -42,6 +42,7 @@ const state = {
   set location(v) { localStorage.setItem('pef.loc', JSON.stringify(v)); },
   radius: parseFloat(localStorage.getItem('pef.radius')) || 1.5,
   prices: [],
+  mood: { tags: [], craving: '' }, // today's mood: per visit, never saved
   seated: new Set(),
   map: null, // the spot map on the current view
 };
@@ -570,6 +571,29 @@ function bindToolbar(onChange) {
   }));
 }
 
+function moodHtml() {
+  const m = state.mood;
+  return `
+    <div class="mood" role="group" aria-label="What are you in the mood for today?">
+      <div class="mood-head"><strong>In the mood for…</strong>${m.tags.length || m.craving ? '<button class="link-btn" id="mood-clear" type="button">Clear</button>' : ''}</div>
+      <div class="chips mood-chips">
+        ${state.meta.moods.map((x) => `<button class="chip" type="button" data-mood="${esc(x.id)}" aria-pressed="${m.tags.includes(x.id)}">${x.emoji} ${esc(x.label)}</button>`).join('')}
+      </div>
+      <input class="mood-input" id="craving" type="text" maxlength="80" placeholder="Craving something? Sushi, tacos, ramen…" value="${esc(m.craving)}" aria-label="What are you craving?">
+    </div>`;
+}
+function bindMood(onChange) {
+  $$('[data-mood]').forEach((b) => b.addEventListener('click', () => {
+    const id = b.dataset.mood;
+    state.mood.tags = state.mood.tags.includes(id) ? state.mood.tags.filter((x) => x !== id) : [...state.mood.tags, id];
+    onChange();
+  }));
+  const input = $('#craving');
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { state.mood.craving = input.value.trim(); onChange(); } });
+  input.addEventListener('change', () => { state.mood.craving = input.value.trim(); onChange(); });
+  $('#mood-clear')?.addEventListener('click', () => { state.mood = { tags: [], craving: '' }; onChange(); });
+}
+
 function priceHtml(p) {
   if (!p.price) return '<span class="price">$?</span>';
   return `<span class="price" title="${p.priceEstimated ? 'Estimated price' : ''}">${'$'.repeat(p.price)}<span class="off">${'$'.repeat(4 - p.price)}</span></span>`;
@@ -651,12 +675,14 @@ async function discover() {
     <section class="wrap">
       <h2>Picked for ${esc(me.name)}</h2>
       ${toolbarHtml()}
+      ${moodHtml()}
       <div class="discover-layout">
         <div id="results"></div>
         <aside class="map-col" id="map-col" hidden><div id="spot-map" aria-label="Map of your matches"></div></aside>
       </div>
     </section>`;
   bindToolbar(() => discover());
+  bindMood(() => discover());
 
   const box = $('#results');
   if (!state.location) {
@@ -667,7 +693,7 @@ async function discover() {
   box.innerHTML = '<div class="skeleton"></div>'.repeat(5);
   const { lat, lng } = state.location;
   try {
-    const r = await api(`discover?lat=${lat}&lng=${lng}&radius=${state.radius}&price=${state.prices.join(',')}`);
+    const r = await api(`discover?lat=${lat}&lng=${lng}&radius=${state.radius}&price=${state.prices.join(',')}&mood=${state.mood.tags.join(',')}&craving=${encodeURIComponent(state.mood.craving)}`);
     if (!r.results.length) {
       box.innerHTML = `<div class="empty"><div class="big-emoji">🍽️</div><h3>Nothing matches yet</h3><p class="muted">Widen the radius or clear the price filter.</p></div>`;
       return;
@@ -707,6 +733,7 @@ async function table() {
       <h2>Set the table</h2>
       <p class="muted" style="margin-top:.5rem;max-width:56ch">Seat the people you're eating with. We'll rank spots nearby by how well they work for the whole group.</p>
       ${toolbarHtml()}
+      ${moodHtml()}
       <div class="table-layout">
         <div>
           <h3>Who's coming?</h3>
@@ -731,6 +758,7 @@ async function table() {
     </section>`;
 
   bindToolbar(() => { if ($('#table-results').children.length) serve(); });
+  bindMood(() => { if ($('#table-results').children.length) serve(); else table(); });
   $$('.guest').forEach((b) => b.addEventListener('click', () => {
     const id = b.dataset.id;
     state.seated.has(id) ? state.seated.delete(id) : state.seated.add(id);
@@ -820,7 +848,7 @@ async function serve() {
   try {
     const r = await api('table', {
       method: 'POST',
-      body: { userIds: [...state.seated], lat: state.location.lat, lng: state.location.lng, radius: state.radius, price: state.prices },
+      body: { userIds: [...state.seated], lat: state.location.lat, lng: state.location.lng, radius: state.radius, price: state.prices, mood: state.mood },
     });
     const wait = reduceMotion ? 0 : Math.max(0, 900 - (performance.now() - started));
     await new Promise((res) => setTimeout(res, wait));

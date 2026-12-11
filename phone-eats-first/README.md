@@ -56,6 +56,8 @@ Without a Maps key, or if Google rejects or can't load it, the app shows a built
 
 **Discover.** Uses your browser location (or a searched address) and scores every spot nearby from 0 to 100. The score is 47% cuisine fit, 20% price fit, 15% distance and 10% crowd rating, plus bonuses for spice, room, Beli history and dietary fit. Meat-heavy spots without veggie tags are scaled down for vegetarians.
 
+**Today's mood.** Discover and Set the Table have an "In the mood for…" panel. Tap quick chips (Trendy, Hidden gem, Cheap eats, Treat myself, Quick bite, Comfort food, Light & fresh, Spicy, Open late, Outdoor seating) and/or type a craving like "sushi" or "tacos or pho". The mood is applied on top of the stored taste profile for that search only and is never saved. A craving overrides a stored dislike and sinks places that don't match it. Trendy and Hidden gem use review volume and rating, so they only work with Google Places data (OpenStreetMap has no review counts). Opposite chips (Trendy + Hidden gem, Cheap + Treat, Comfort + Light) cancel out. At Set the Table the one mood applies to every diner.
+
 **Map.** Discover shows your matches on a map beside the list, with each pin labeled by its match score. Hovering a row highlights its pin. **Map** on a row opens that pin, and tapping a pin highlights its row. Set the Table maps the ranked spots with numbered pins, and the top pick is the large orange one.
 
 **Set the table.** Seat two or more people and hit Serve. Each place gets a table index:
@@ -74,6 +76,7 @@ lib/taste.js       Cuisine vocabulary and price parsing
 lib/beli.js        Beli list parser and taste inference
 lib/places.js      Google Places / OpenStreetMap / demo data
 lib/scoring.js     Personal score and group table index
+lib/mood.js        Today's-mood chips and score adjustments
 lib/auth.js        Password hashing, sessions, cookies, rate limiting
 lib/db.js          JSON file store (data/db.json): profiles, accounts, sessions
 public/            Frontend: index.html, styles.css, app.js
@@ -93,8 +96,8 @@ public/maps.js     Google Maps view, with a built-in fallback map
 | GET | `/api/users` | Profiles you can seat |
 | GET / PUT | `/api/users/:id` | PUT only works on your own profile |
 | POST | `/api/users/:id/beli` | `{ text, preview? }`, your own profile only |
-| GET | `/api/discover` | `lat, lng, radius (mi), price=1,2`, scored for the signed-in user |
-| POST | `/api/table` | `{ userIds, lat, lng, radius, price }` |
+| GET | `/api/discover` | `lat, lng, radius (mi), price=1,2, mood=trendy,cheap, craving=sushi`, scored for the signed-in user |
+| POST | `/api/table` | `{ userIds, lat, lng, radius, price, mood?: { tags, craving } }` |
 | GET | `/api/geocode` | `q` |
 
 ## Notes

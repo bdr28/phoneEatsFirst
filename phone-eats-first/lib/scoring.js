@@ -1,6 +1,7 @@
 // Personal match scores and the group "Set the table" composite index.
 
 const { CUISINE_BY_ID, SPICY, MEAT_HEAVY, PRICE_LABELS } = require('./taste');
+const { moodAdjust } = require('./mood');
 
 const METERS_PER_MILE = 1609.34;
 
@@ -24,8 +25,9 @@ function beliMatch(user, place) {
   }) || null;
 }
 
-function personalScore(user, place) {
+function personalScore(user, place, mood) {
   const reasons = [];
+  const m = moodAdjust(mood, place);
   const adventure = user.adventure ?? 0.5;
   const dislikes = new Set(user.dislikes || []);
   const affinities = user.cuisines || {};
@@ -43,7 +45,9 @@ function personalScore(user, place) {
       }
     }
   }
-  if (bestCuisine && affinities[bestCuisine] >= 0.7) reasons.push(`Loves ${CUISINE_BY_ID[bestCuisine].label}`);
+  const craved = m.cuisineFloor > cuisine; // today's craving beats a stored taste
+  if (craved) cuisine = m.cuisineFloor;
+  if (craved) { /* the craving reason says it all */ } else if (bestCuisine && affinities[bestCuisine] >= 0.7) reasons.push(`Loves ${CUISINE_BY_ID[bestCuisine].label}`);
   else if (bestCuisine && dislikes.has(bestCuisine)) reasons.push(`Not a ${CUISINE_BY_ID[bestCuisine].label} fan`);
   else if (bestCuisine && affinities[bestCuisine] == null && adventure >= 0.7) reasons.push('Up for something new');
 
@@ -91,6 +95,8 @@ function personalScore(user, place) {
   if (vibes.has('lively') && place.cuisines?.some((c) => ['bar', 'korean', 'mexican', 'spanish'].includes(c))) score += 0.03;
   if (vibes.has('cozy') && place.cuisines?.some((c) => ['cafe', 'french', 'italian'].includes(c))) score += 0.03;
 
+  score += m.delta;
+
   // Beli history
   const hit = beliMatch(user, place);
   if (hit) {
@@ -134,7 +140,8 @@ function personalScore(user, place) {
     reasons.push('Gluten-free options');
   }
 
-  score = Math.max(0, Math.min(1, score));
+  score = Math.max(0, Math.min(1, score * m.miss));
+  reasons.unshift(...m.reasons);
   return {
     score: Math.round(score * 100),
     reasons: [...new Set(reasons)].slice(0, 3),
@@ -147,10 +154,10 @@ function personalScore(user, place) {
   };
 }
 
-function rankForUser(user, places, { priceFilter } = {}) {
+function rankForUser(user, places, { priceFilter, mood } = {}) {
   return places
     .filter((p) => !priceFilter || !priceFilter.length || !p.price || priceFilter.includes(p.price))
-    .map((p) => ({ place: p, ...personalScore(user, p) }))
+    .map((p) => ({ place: p, ...personalScore(user, p, mood) }))
     .sort((a, b) => b.score - a.score);
 }
 
@@ -160,11 +167,11 @@ function rankForUser(user, places, { priceFilter } = {}) {
  *   30% least-happy diner   — nobody gets dragged somewhere they'd hate
  *   10% consensus           — rewards places everyone rates similarly
  */
-function rankForTable(users, places, { priceFilter, limit = 20 } = {}) {
+function rankForTable(users, places, { priceFilter, limit = 20, mood } = {}) {
   const rows = places
     .filter((p) => !priceFilter || !priceFilter.length || !p.price || priceFilter.includes(p.price))
     .map((place) => {
-      const diners = users.map((u) => ({ userId: u.id, name: u.name, color: u.color, ...personalScore(u, place) }));
+      const diners = users.map((u) => ({ userId: u.id, name: u.name, color: u.color, ...personalScore(u, place, mood) }));
       const scores = diners.map((d) => d.score);
       const mean = scores.reduce((a, b) => a + b, 0) / scores.length;
       const min = Math.min(...scores);
