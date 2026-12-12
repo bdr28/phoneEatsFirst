@@ -293,7 +293,7 @@ async function handleApi(req, res, url) {
   if (resource === 'discover' && req.method === 'GET') {
     const loc = readLocation(q);
     const { source, places, note } = await findNearby(loc.lat, loc.lng, loc.radius);
-    const ranked = rankForUser(me, places, { priceFilter: loc.prices, mood: parseMood(q.get('mood'), q.get('craving')) }).slice(0, 40);
+    const ranked = rankForUser(me, places, { priceFilter: loc.prices, radius: loc.radius, mood: parseMood(q.get('mood'), q.get('craving')) }).slice(0, 40);
     return send(res, 200, { source, note, count: places.length, results: ranked });
   }
 
@@ -305,7 +305,7 @@ async function handleApi(req, res, url) {
     const params = new URLSearchParams({ lat: body.lat, lng: body.lng, radius: body.radius || 1.5, price: (body.price || []).join(',') });
     const loc = readLocation(params);
     const { source, places, note } = await findNearby(loc.lat, loc.lng, loc.radius);
-    const results = rankForTable(users, places, { priceFilter: loc.prices, limit: 20, mood: parseMood(body.mood?.tags, body.mood?.craving) });
+    const results = rankForTable(users, places, { priceFilter: loc.prices, radius: loc.radius, limit: 20, mood: parseMood(body.mood?.tags, body.mood?.craving) });
     return send(res, 200, { source, note, count: places.length, diners: users.map(publicUser), results });
   }
 

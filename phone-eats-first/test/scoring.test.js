@@ -66,3 +66,59 @@ test('parseBeli reads CSV and text, inferProfile derives affinities', () => {
   assert.equal(text[0].name, 'Lucali');
   assert.equal(text[0].score, 9.4);
 });
+
+const { distanceFit, qualityFit, METERS_PER_MILE } = require('../lib/scoring');
+const { searchCircles, haversineMeters } = require('../lib/places');
+
+test('inside the search radius, a better-rated place beats a closer one', () => {
+  const radius = 1.5 * METERS_PER_MILE;
+  const nextDoor = { id: 'a', name: 'Next Door', cuisines: ['italian'], price: 2, rating: 4.2, ratingCount: 800, distance: 80 };
+  const acrossTown = { id: 'b', name: 'Across Town', cuisines: ['italian'], price: 2, rating: 4.7, ratingCount: 800, distance: 1.4 * METERS_PER_MILE };
+  const ranked = rankForUser(user, [nextDoor, acrossTown], { radius });
+  assert.equal(ranked[0].place.name, 'Across Town');
+});
+
+test('distance is nearly flat inside the radius and falls off past it', () => {
+  assert.ok(distanceFit(0, 1000) - distanceFit(700, 1000) < 0.05);
+  assert.ok(distanceFit(1000, 1000) >= 0.85);
+  assert.ok(distanceFit(1500, 1000) < 0.5);
+  assert.equal(distanceFit(2000, 1000), 0);
+});
+
+test('the search radius overrides the profile distance for one diner', () => {
+  const walker = { ...user, maxDistance: 0.5 };
+  const far = { ...pasta, distance: 1.2 * METERS_PER_MILE };
+  const s = personalScore(walker, far, null, { radius: 1.5 * METERS_PER_MILE });
+  assert.ok(!s.reasons.includes('Farther than they like'));
+  assert.ok(s.parts.distance >= 85);
+});
+
+test('at a table, a diner who travels less than the radius notes it', () => {
+  const walker = { ...user, maxDistance: 0.5 };
+  const far = { ...pasta, distance: 1.2 * METERS_PER_MILE };
+  const ctx = { radius: 1.5 * METERS_PER_MILE, table: true };
+  assert.ok(personalScore(walker, far, null, ctx).reasons.includes('Farther than they like'));
+  assert.ok(personalScore(walker, far, null, ctx).score < personalScore(user, far, null, ctx).score);
+});
+
+test('a few glowing reviews do not beat a long, strong record', () => {
+  assert.ok(qualityFit({ rating: 4.9, ratingCount: 8 }) < qualityFit({ rating: 4.6, ratingCount: 2000 }));
+  assert.equal(qualityFit({ rating: null }), 0.5);
+});
+
+test('search circles cover the whole radius', () => {
+  const center = { lat: 40.72, lng: -73.99 };
+  const R = 2400;
+  const circles = searchCircles(center.lat, center.lng, R);
+  assert.equal(circles.length, 7);
+  for (let r = 0; r <= R; r += R / 12) {
+    for (let a = 0; a < 360; a += 5) {
+      const rad = (a * Math.PI) / 180;
+      const p = {
+        lat: center.lat + (r * Math.cos(rad)) / 111320,
+        lng: center.lng + (r * Math.sin(rad)) / (111320 * Math.cos((center.lat * Math.PI) / 180)),
+      };
+      assert.ok(circles.some((c) => haversineMeters(c, p) <= c.radius + 1), `gap at ${Math.round(r)}m, ${a}°`);
+    }
+  }
+});

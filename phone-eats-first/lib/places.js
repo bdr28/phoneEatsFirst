@@ -31,6 +31,28 @@ async function fetchJson(url, options = {}, timeoutMs = 12000) {
 }
 
 // ---------- Google Places (New) ----------
+
+/**
+ * Google returns at most 20 places per search, so one search over the whole radius only ever sees the
+ * 20 most famous spots. Instead, cover the radius with 7 smaller circles (a center plus a ring of 6)
+ * and take the top 20 of each: every part of the radius contributes candidates.
+ * Ring at 0.7R with sub-radius 0.55R leaves no gaps inside R.
+ */
+function searchCircles(lat, lng, radius) {
+  const sub = radius * 0.55;
+  const ring = radius * 0.7;
+  const circles = [{ lat, lng, radius: sub }];
+  for (let i = 0; i < 6; i++) {
+    const angle = (i * Math.PI) / 3;
+    circles.push({
+      lat: lat + (ring * Math.cos(angle)) / 111320,
+      lng: lng + (ring * Math.sin(angle)) / (111320 * Math.cos((lat * Math.PI) / 180)),
+      radius: sub,
+    });
+  }
+  return circles;
+}
+
 async function fromGoogle(lat, lng, radius) {
   const key = process.env.GOOGLE_PLACES_API_KEY;
   if (!key) return null;
@@ -46,10 +68,11 @@ async function fromGoogle(lat, lng, radius) {
     'places.formattedAddress',
     'places.googleMapsUri',
   ].join(',');
+  // No DISTANCE-ranked search: it filled a third of the pool with whatever sat on the nearest block.
+  // 8 calls per uncached search (7 restaurant tiles + 1 cafe/bar), cached for CACHE_MS.
   const searches = [
-    { includedTypes: ['restaurant'], rankPreference: 'POPULARITY' },
-    { includedTypes: ['restaurant'], rankPreference: 'DISTANCE' },
-    { includedTypes: ['cafe', 'bakery', 'bar'], rankPreference: 'POPULARITY' },
+    ...searchCircles(lat, lng, radius).map((c) => ({ types: ['restaurant'], ...c })),
+    { types: ['cafe', 'bakery', 'bar'], lat, lng, radius },
   ];
   const results = await Promise.allSettled(
     searches.map((s) =>
@@ -57,9 +80,10 @@ async function fromGoogle(lat, lng, radius) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': key, 'X-Goog-FieldMask': fieldMask },
         body: JSON.stringify({
-          ...s,
+          includedTypes: s.types,
+          rankPreference: 'POPULARITY',
           maxResultCount: 20,
-          locationRestriction: { circle: { center: { latitude: lat, longitude: lng }, radius: Math.min(radius, 50000) } },
+          locationRestriction: { circle: { center: { latitude: s.lat, longitude: s.lng }, radius: Math.min(s.radius, 50000) } },
         }),
       })
     )
@@ -289,4 +313,4 @@ async function geocode(q) {
   return { lat: parseFloat(data[0].lat), lng: parseFloat(data[0].lon), label: data[0].display_name };
 }
 
-module.exports = { findNearby, geocode, haversineMeters, CUISINES };
+module.exports = { findNearby, geocode, haversineMeters, searchCircles, CUISINES };

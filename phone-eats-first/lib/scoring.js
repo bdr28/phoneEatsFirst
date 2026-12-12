@@ -25,7 +25,52 @@ function beliMatch(user, place) {
   }) || null;
 }
 
-function personalScore(user, place, mood) {
+/**
+ * 0–1 distance fit. The search radius is the diner's stated range, so inside it distance barely matters:
+ * a sliver of slope up to 80% (to break exact ties toward closer), a gentle drop to 0.85 at the edge,
+ * then a fall to 0 at twice the limit.
+ */
+function distanceFit(d, limit) {
+  const x = d / limit;
+  if (x <= 0.8) return 1 - 0.05 * (x / 0.8);
+  if (x <= 1) return 0.95 - 0.1 * ((x - 0.8) / 0.2);
+  return Math.max(0, 0.85 * (2 - x));
+}
+
+const RATING_PRIOR = 4.3; // fallback area average when the pool has no ratings
+const PRIOR_WEIGHT = 30; // reviews' worth of pull toward the area average
+
+/**
+ * 0–1 crowd quality. The rating is shrunk toward the area average by review count, so a 4.9 from
+ * 8 reviews doesn't outrank a 4.6 from 2,000. 3.8 maps to 0 and 4.8 to 1.
+ */
+function qualityFit(place, prior = RATING_PRIOR) {
+  if (!place.rating) return 0.5;
+  const n = place.ratingCount || 0;
+  const adjusted = (PRIOR_WEIGHT * prior + n * place.rating) / (PRIOR_WEIGHT + n);
+  return Math.max(0, Math.min(1, (adjusted - 3.8) / 1.0));
+}
+
+/** Review-weighted average rating of the pool, the prior for qualityFit. */
+function ratingPrior(places) {
+  let sum = 0;
+  let n = 0;
+  for (const p of places) {
+    if (!p.rating) continue;
+    const w = Math.min(p.ratingCount || 1, 500);
+    sum += p.rating * w;
+    n += w;
+  }
+  return n ? sum / n : RATING_PRIOR;
+}
+
+/**
+ * ctx (optional, filled in by the rankers):
+ *   radius      — the search radius in meters; the distance limit for this search
+ *   ratingPrior — the area's average rating
+ *   table       — true when ranking for a group: diners who said they travel less than the radius get a mild penalty
+ */
+function personalScore(user, place, mood, ctx = {}) {
   const reasons = [];
   const m = moodAdjust(mood, place);
   const adventure = user.adventure ?? 0.5;
@@ -61,16 +106,23 @@ function personalScore(user, place, mood) {
     if (place.price > hi && off >= 1) reasons.push('Over their budget');
   }
 
-  // Distance
-  const maxMeters = (user.maxDistance || 2) * METERS_PER_MILE;
+  // Distance: the search radius wins over the profile, since it's what they asked for right now.
+  const profileMeters = (user.maxDistance || 2) * METERS_PER_MILE;
+  const limit = ctx.radius || profileMeters;
   const d = place.distance ?? 0;
-  const distance = d <= maxMeters ? 1 - 0.4 * (d / maxMeters) : Math.max(0, 0.6 - (d - maxMeters) / maxMeters);
-  if (d > maxMeters) reasons.push('Farther than they like');
+  const distance = distanceFit(d, limit);
+  let farPenalty = 0;
+  if (d > limit) reasons.push('Farther than they like');
+  else if (ctx.table && d > profileMeters) {
+    // Someone else set the radius; this diner said they don't usually go this far.
+    farPenalty = 0.06 * Math.min(1, (d - profileMeters) / profileMeters);
+    reasons.push('Farther than they like');
+  }
 
   // Crowd quality, if the source has ratings
-  const quality = place.rating ? Math.max(0, Math.min(1, (place.rating - 3.5) / 1.4)) : 0.5;
+  const quality = qualityFit(place, ctx.ratingPrior);
 
-  let score = 0.47 * cuisine + 0.2 * price + 0.15 * distance + 0.1 * quality;
+  let score = 0.45 * cuisine + 0.2 * price + 0.08 * distance + 0.2 * quality - farPenalty;
 
   // Spice
   const spicy = place.cuisines?.some((c) => SPICY.has(c));
@@ -150,14 +202,16 @@ function personalScore(user, place, mood) {
       cuisine: Math.round(cuisine * 100),
       price: Math.round(price * 100),
       distance: Math.round(distance * 100),
+      quality: Math.round(quality * 100),
     },
   };
 }
 
-function rankForUser(user, places, { priceFilter, mood } = {}) {
+function rankForUser(user, places, { priceFilter, mood, radius } = {}) {
+  const ctx = { radius, ratingPrior: ratingPrior(places) };
   return places
     .filter((p) => !priceFilter || !priceFilter.length || !p.price || priceFilter.includes(p.price))
-    .map((p) => ({ place: p, ...personalScore(user, p, mood) }))
+    .map((p) => ({ place: p, ...personalScore(user, p, mood, ctx) }))
     .sort((a, b) => b.score - a.score);
 }
 
@@ -167,11 +221,12 @@ function rankForUser(user, places, { priceFilter, mood } = {}) {
  *   30% least-happy diner   — nobody gets dragged somewhere they'd hate
  *   10% consensus           — rewards places everyone rates similarly
  */
-function rankForTable(users, places, { priceFilter, limit = 20, mood } = {}) {
+function rankForTable(users, places, { priceFilter, limit = 20, mood, radius } = {}) {
+  const ctx = { radius, ratingPrior: ratingPrior(places), table: true };
   const rows = places
     .filter((p) => !priceFilter || !priceFilter.length || !p.price || priceFilter.includes(p.price))
     .map((place) => {
-      const diners = users.map((u) => ({ userId: u.id, name: u.name, color: u.color, ...personalScore(u, place, mood) }));
+      const diners = users.map((u) => ({ userId: u.id, name: u.name, color: u.color, ...personalScore(u, place, mood, ctx) }));
       const scores = diners.map((d) => d.score);
       const mean = scores.reduce((a, b) => a + b, 0) / scores.length;
       const min = Math.min(...scores);
@@ -204,4 +259,4 @@ function rankForTable(users, places, { priceFilter, limit = 20, mood } = {}) {
   return rows.slice(0, limit);
 }
 
-module.exports = { personalScore, rankForUser, rankForTable, METERS_PER_MILE };
+module.exports = { personalScore, rankForUser, rankForTable, distanceFit, qualityFit, METERS_PER_MILE };
